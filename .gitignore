@@ -1,0 +1,8 @@
+# Agent map: server.js, sessions.js, docs/openapi.yaml; npm test; optional messenger-mcp.
+node_modules/
+.env
+.env.*
+!.env.example
+data/
+coverage/
+*.log

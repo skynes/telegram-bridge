@@ -1,0 +1,774 @@
+openapi: 3.1.0
+info:
+  title: Telegram Bridge API
+  version: 1.0.0
+  description: >-
+    Private HTTP contract between a host application and a stateful Telegram
+    account adapter backed by TDLib. The accountId path value is an opaque,
+    stable host-application account identifier. Except for /health, requests
+    carrying an Origin header are rejected with HTTP 403. Use server-to-server
+    Bearer authentication; never pass browser headers through to this API.
+servers:
+  - url: http://127.0.0.1:8083
+    description: Private service network only
+tags:
+  - name: health
+  - name: authentication
+  - name: chats
+  - name: messages
+  - name: media
+  - name: metadata
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [health]
+      security: []
+      responses:
+        '200':
+          description: Adapter health
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, sessions]
+                properties:
+                  ok: { type: boolean, const: true }
+                  sessions: { type: integer, minimum: 0 }
+
+  /v1/users/{accountId}/status:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    get:
+      tags: [authentication]
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/login:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [authentication]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                method: {type: string, enum: [qr, phone], default: qr}
+                phone: {type: string, description: International phone number when method is phone}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/code:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, minLength: 1}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/password:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string, minLength: 1, writeOnly: true}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/session:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    delete:
+      tags: [authentication]
+      description: Revoke the subscription and log out. The returned revoked_revision bounds cleanup of host-managed destinations.
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/message-read-status:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      description: Check one outgoing private message without marking anything read. When the read date is unavailable, compare its ID to the synchronized outgoing read marker. A missing marker gives an unknown status.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chat, message_id]
+              properties:
+                chat: {type: string}
+                message_id: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Read status from the read date or synchronized outbox. Unsent attempts return unavailable with reason not_sent and a send_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chat_id, message_id, status]
+                properties:
+                  chat_id: {type: integer}
+                  message_id: {type: integer}
+                  status: {enum: [read, unread, unavailable]}
+                  source: {enum: [read_date, outbox]}
+                  send_state: {enum: [failed, pending, scheduled]}
+                  read_at: {type: [string, 'null'], format: date-time}
+                  reason: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/subscription:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      description: Omit enabled to read the current subscription. Changed settings reset the journal and rotate epoch. Identical enabled settings preserve the cursor. Disabling always invalidates pending edits.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                expected_revision: {type: integer, minimum: 0, description: Only update this revision or return 409. Zero means no saved subscription.}
+                chats: {type: array, maxItems: 100, items: {type: integer}}
+                types: {type: array, items: {enum: [message.new, message.content, message.edited, message.deleted, message.reactions]}}
+                delivery: {enum: [poll, webhook]}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/events:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      description: Poll the active journal. Pass next_cursor as after together with epoch. After TELEGRAM_CURSOR_EXPIRED restart without a cursor.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                epoch: {type: string}
+                after: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/operation:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      description: Check a previous operation without dispatching it again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation_id]
+              properties:
+                operation_id: {type: string, pattern: '^[A-Za-z0-9-]{1,128}$'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/chats:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [chats]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/unread:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [chats]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/history:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      description: Outgoing attempts that have not been sent include send_state (failed, pending or scheduled). The unread flag applies to incoming messages only.
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/mark-read:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/mark-unread:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/search:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/media:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [media]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/send:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/draft:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/edit:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/delete:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/forward:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [messages]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/reactions:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      operationId: readMessageReactions
+      tags: [messages]
+      summary: List reaction counts and the people Telegram allows you to see
+      description: Counts remain available even when the list is hidden. If can_get_added_reactions=false, the bridge does not request identities, reactors is empty and reactors_unavailable=true. Reuse the cursor with the same message and filter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chat, message_id]
+              properties:
+                chat: {$ref: '#/components/schemas/ChatRef'}
+                message_id: {type: integer, minimum: 1}
+                include_reactors: {type: boolean, default: false}
+                offset: {type: string, maxLength: 2048, default: ''}
+                limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+                emoji: {type: string, minLength: 1, maxLength: 32}
+                custom_emoji_id: {type: string, pattern: '^[1-9]\d{0,18}$'}
+              not: {required: [emoji, custom_emoji_id]}
+      responses:
+        '200':
+          description: Reaction counts and permitted details only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chat_id, message_id, reactions, available_reactions, can_get_added_reactions]
+                properties:
+                  chat_id: {type: integer}
+                  message_id: {type: integer}
+                  reactions:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/ReactionType'}
+                        - type: object
+                          properties:
+                            count: {type: integer, minimum: 0}
+                            is_chosen: {type: boolean}
+                            recent_senders: {type: array, items: {$ref: '#/components/schemas/Sender'}}
+                  available_reactions: {type: array, items: {$ref: '#/components/schemas/ReactionType'}}
+                  can_get_added_reactions: {type: boolean}
+                  reactors_unavailable: {type: boolean}
+                  total_count: {type: integer, minimum: 0}
+                  next_offset: {type: string}
+                  reactors:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/ReactionType'}
+                        - type: object
+                          properties:
+                            sender: {$ref: '#/components/schemas/Sender'}
+                            date: {type: [string, 'null'], format: date-time}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/users/{accountId}/reaction:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      operationId: changeMessageReaction
+      tags: [messages]
+      summary: Add or remove your own reaction to a message
+      description: Requires host confirmation. Specify exactly one of emoji or custom_emoji_id. Paid reactions are not supported. Telegram restrictions apply.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReactionChangeRequest'}
+      responses:
+        '200':
+          description: Telegram Telegram accepted the reaction change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, removed]
+                properties:
+                  updated: {type: boolean}
+                  removed: {type: boolean}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/stickers:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      operationId: findStickers
+      tags: [media]
+      summary: List stickers available for the account owner to choose from
+      description: The bridge saves up to 2000 choices per owner with no expiry. Logging out clears them. Listing stickers does not install sets. Masks and custom emoji stickers are excluded.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query: {type: string, maxLength: 128, description: A nonempty query is required for source=search}
+                chat: {$ref: '#/components/schemas/ChatRef'}
+                source: {type: string, enum: [search, recent, favorites], default: search}
+                limit: {type: integer, minimum: 1, maximum: 100, default: 30}
+      responses:
+        '200':
+          description: Stickers this account can send later
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source, stickers]
+                properties:
+                  source: {type: string, enum: [search, recent, favorites]}
+                  stickers:
+                    type: array
+                    items: {$ref: '#/components/schemas/Sticker'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/users/{accountId}/send-sticker:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      operationId: sendSelectedSticker
+      tags: [media]
+      summary: Send a sticker explicitly selected by the account owner
+      description: Only a file_id from the same account's selection is accepted. To recover an operation, repeat the unchanged request with the same idempotency_key. Stored results remain available after the selection is evicted. An unknown outcome does not authorize a resend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chat, file_id]
+              properties:
+                chat: {$ref: '#/components/schemas/ChatRef'}
+                file_id: {type: integer, minimum: 1}
+                forum_topic_id: {type: integer, minimum: 1}
+                reply_to_message_id: {type: integer, minimum: 1}
+                idempotency_key: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$', description: Required by the agent tool; save before calling}
+      responses:
+        '200':
+          description: Stored operation state; server acceptance does not mean the message was read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/archive:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [chats]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/pin:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [chats]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/join:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [chats]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/sendfile:
+    parameters:
+      - {$ref: '#/components/parameters/accountId'}
+      - in: query
+        name: chat
+        required: true
+        schema: {$ref: '#/components/schemas/ChatRef'}
+      - in: query
+        name: name
+        required: true
+        schema: {type: string, maxLength: 255}
+      - in: query
+        name: kind
+        schema: {type: string, enum: [auto, photo, video, audio, voice, document], default: auto}
+      - in: query
+        name: caption
+        schema: {type: string, maxLength: 1024}
+      - in: query
+        name: format
+        schema: {type: string, enum: [plain, markdown], default: plain}
+      - in: query
+        name: reply_to_message_id
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: voice_duration
+        description: Required only when kind=voice and the adapter cannot recover duration from the audio container.
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: voice_waveform
+        description: Optional TDLib 5-bit waveform encoded as base64.
+        schema: {type: string}
+    post:
+      tags: [media]
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/file:
+    parameters:
+      - {$ref: '#/components/parameters/accountId'}
+      - in: query
+        name: chat
+        required: true
+        schema: {$ref: '#/components/schemas/ChatRef'}
+      - in: query
+        name: message_id
+        required: true
+        schema: {type: integer, minimum: 1}
+    get:
+      tags: [media]
+      responses:
+        '200':
+          description: Downloaded Telegram attachment
+          headers:
+            X-Telegram-File:
+              schema: {type: string}
+              description: URI-encoded JSON metadata for the downloaded file
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/chat-info:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [metadata]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/user-profile:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [metadata]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/topics:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [metadata]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/topic-info:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [metadata]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/topic-history:
+    parameters: [{$ref: '#/components/parameters/accountId'}]
+    post:
+      tags: [metadata]
+      requestBody: {$ref: '#/components/requestBodies/Json'}
+      responses:
+        '200': {$ref: '#/components/responses/Json'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /v1/users/{accountId}/photo:
+    parameters:
+      - {$ref: '#/components/parameters/accountId'}
+      - in: query
+        name: chat
+        schema: {$ref: '#/components/schemas/ChatRef'}
+      - in: query
+        name: telegram_user_id
+        schema: {type: string}
+      - in: query
+        name: size
+        schema: {type: string, enum: [small, big], default: big}
+    get:
+      tags: [media]
+      description: Downloads only the currently visible chat or profile photo. Never accepts an arbitrary file id.
+      responses:
+        '200':
+          description: Photo bytes
+          headers:
+            X-Telegram-File:
+              schema: {type: string}
+              description: URI-encoded JSON metadata for the downloaded photo
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: service-key
+  parameters:
+    accountId:
+      in: path
+      name: accountId
+      required: true
+      description: Opaque stable account id assigned by the host application
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+  requestBodies:
+    Json:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+  responses:
+    Json:
+      description: Successful JSON response; fields depend on the operation
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+    Error:
+      description: Stable adapter error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  schemas:
+    ChatRef:
+      description: Numeric chat id, @username or supported t.me reference
+      oneOf:
+        - {type: integer}
+        - {type: string, minLength: 1, maxLength: 255}
+    ReactionChangeRequest:
+      type: object
+      required: [chat, message_id]
+      properties:
+        chat: {$ref: '#/components/schemas/ChatRef'}
+        message_id: {type: integer, minimum: 1}
+        emoji: {type: string, minLength: 1, maxLength: 32}
+        custom_emoji_id: {type: string, pattern: '^[1-9]\d{0,18}$', description: 'Positive int64 up to 9223372036854775807'}
+        action: {type: string, enum: [add, remove], default: add}
+        remove: {type: boolean, description: Legacy flag; action takes precedence}
+        big: {type: boolean, default: false}
+      oneOf:
+        - required: [emoji]
+          not: {required: [custom_emoji_id]}
+        - required: [custom_emoji_id]
+          not: {required: [emoji]}
+    ReactionType:
+      type: object
+      required: [type]
+      properties:
+        type: {enum: [emoji, custom_emoji, paid]}
+        emoji: {type: string}
+        custom_emoji_id: {type: string}
+    Sender:
+      type: object
+      required: [type, id]
+      properties:
+        type: {enum: [user, chat]}
+        id: {type: integer}
+    Sticker:
+      type: object
+      required: [file_id, set_id, emoji, width, height, format]
+      properties:
+        file_id: {type: integer, minimum: 1}
+        set_id: {type: string}
+        emoji: {type: string}
+        width: {type: integer}
+        height: {type: integer}
+        format: {type: [string, 'null']}
+        size: {type: integer, minimum: 0}
+    Operation:
+      type: object
+      required: [operation_id, state]
+      properties:
+        operation_id: {type: string}
+        send_state: {type: string, description: Same as state}
+        state: {enum: [dispatching, pending, unknown, scheduled, delivered_to_server, failed]}
+        chat_id: {type: integer}
+        message_id: {type: [integer, 'null']}
+        created_at: {type: integer, description: Unix timestamp Unix timestamp in milliseconds}
+        updated_at: {type: integer, description: Unix timestamp Unix timestamp in milliseconds}
+        error: {type: [object, 'null']}
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            retryAfter: {type: integer, minimum: 0, nullable: true}

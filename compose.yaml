@@ -1,0 +1,23 @@
+services:
+  bridge:
+    build: .
+    env_file: .env
+    environment:
+      PORT: "8083"
+      TG_HOST: 0.0.0.0
+      TG_DATA_ROOT: /data
+    ports:
+      - "127.0.0.1:8083:8083"
+    volumes:
+      - state:/data
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    stop_grace_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  state:

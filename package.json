@@ -1,0 +1,25 @@
+{
+  "name": "telegram-bridge",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "audit": "npm audit --omit=dev --audit-level=high"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "prebuilt-tdlib": "0.1008067.0",
+    "qrcode": "^1.5.4",
+    "tdl": "^8.1.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./server": "./server.js"
+  }
+}
